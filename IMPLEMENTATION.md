@@ -21,7 +21,7 @@ outside this repository (see Sections 2.3 and 2.7).
 | Order | Phase | Summary |
 | --- | --- | --- |
 | 1 | Phase 0 | Repository, workstation and secrets |
-| 2 | Phase 1 | Proxmox as code and host hygiene |
+| 2 | Phase 1 | Proxmox as code and host hygiene (done) |
 | 3 | Phase 2 | OPNsense MCP (read and guarded write) |
 | 4 | Phase 3 | Network segmentation, through the MCP |
 | 5 | Phase 4 | Split DNS (tunnel deferred) |
@@ -76,9 +76,9 @@ When a choice is ambiguous, resolve it in favour of these.
 | Hardware | Dell OptiPlex 7050 (i7-6700, 4C/8T), ~180 W PSU |
 | RAM | 31 GiB (the binding constraint) |
 | Boot disk | 1 TB SATA SSD, ZFS |
-| VM disk | 1 TB NVMe, LVM |
-| NICs | 1 integrated Gigabit + 1 dual-port Intel Gigabit |
-| Hypervisor | Proxmox VE 8.4, single node, no-subscription repository |
+| VM disk | 1 TB NVMe, LVM-thin |
+| NICs | 1 integrated Gigabit + 1 dual-port Intel Gigabit (names pinned: `lan0`, `wan0`, `wan1`) |
+| Hypervisor | Proxmox VE 9.3, single node, no-subscription repository |
 
 > Write-heavy logging stays off the boot SSD (DRAM-less QLC). SIEM indices and
 > other hot write paths go on the NVMe.
@@ -88,8 +88,8 @@ When a choice is ambiguous, resolve it in favour of these.
 | ID | Name | Role | Notes |
 | --- | --- | --- | --- |
 | 100 | hermes | OPNsense firewall | 3 virtio NICs on vmbr0/1/2 |
-| 101 | fafnir | Workstation VM | Stopped. Removed last, after the active plan (Phase 7) |
-| 104 | jormungandr | Unused | Removed in Phase 1 |
+| 101 | fafnir | Workstation VM | Stopped, passthrough removed. Not in OpenTofu. Removed last (Phase 7) |
+| 104 | jormungandr | Unused | Removed (Phase 1) |
 | TBD | jellyfin | Media server | Planned, DMZ, LAN-only (milestone G1) |
 
 ### 1.3 Admin workstation (`odysseus`)
@@ -283,16 +283,26 @@ Bitwarden, the secrets scan passes, and nothing secret is tracked.
 
 **Intent:** bring the hypervisor under OpenTofu before building on it.
 
-1. `[ ]` Snapshot `hermes` and `fafnir`; remove VM 104.
-2. `[ ]` Create a least-privilege Proxmox API token for `iac-deploy` (VM, container
-   and storage management only). Store it in Bitwarden.
-3. `[ ]` Stand up the OpenTofu root and import existing guests (`tofu import`).
-4. `[ ]` Codify storage, bridges (vmbr0/1/2) and the existing USB and PCI resource
-   mappings.
-5. `[ ]` Confirm `tofu plan` is clean against the live node.
+1. `[x]` Back up first: snapshot and full backup of `hermes`, full backup of `fafnir`,
+   copied off the host. Remove VM 104. Set the protection flag on `hermes`.
+2. `[x]` Upgrade Proxmox VE 8 (end of life August 2026) to 9.3: update 8.4, install CPU
+   microcode, pin the network interface names, switch to the trixie repositories,
+   upgrade, and confirm the upgrade checker reports no warnings or failures.
+3. `[x]` Reduce writes on the boot SSD: disable the unused HA services, turn off
+   `atime`, cap the journal and slow the metrics cache flush.
+4. `[x]` Remove `fafnir`'s passthrough and the now-unused resource mappings.
+5. `[x]` Create a dedicated service user and a privilege-separated, read-only API token
+   for OpenTofu. Store it in Bitwarden (`iac-deploy`). TLS is verified against the
+   node's own CA, trusted on the admin workstation.
+6. `[x]` Stand up the OpenTofu root (`/tofu`): pinned provider, client-side state and
+   plan encryption, and import `hermes` and the bridges (vmbr0/1/2). Addresses come
+   from the git-ignored IP schema; MAC addresses stay out of the code.
+7. `[x]` Confirm `tofu plan` is clean against the live node.
+8. `[ ]` Import the storage definitions. Deferred to G1: reading them needs a write
+   privilege (`Datastore.Allocate`), which the token gets only then.
 
-**Exit:** `tofu plan` shows no unexpected diff and the host is fully described in
-`/tofu`.
+**Exit:** met. `tofu plan` shows no changes; `hermes` and the bridges are described in
+`/tofu` with deletion protection.
 
 ---
 
@@ -423,8 +433,8 @@ External access is added later (Section 12).
 measured and trusted, one tool at a time.
 
 1. `[ ]` Add Proxmox write tools behind a separate, higher-privilege token, one at a
-   time (for example `vm_start`, `vm_stop`). Use the stopped `fafnir` VM as the test
-   target.
+   time (for example `vm_start`, `vm_stop`). The test target is still to be chosen
+   (open decision 10).
 2. `[ ]` Keep the auto-revert and commit-per-change behaviour on every write tool.
 3. `[ ]` Add `opnsense_block_ip` as a manually invoked tool. Wiring it to automated
    detection is on hold (Phase 8).
@@ -441,9 +451,10 @@ in git.
 and reclaim its resources.
 
 1. `[ ]` Back up anything needed from `fafnir` and take a final snapshot.
-2. `[ ]` Remove the VM and its passthrough mappings. The removal doubles as the test
-   of either a Proxmox MCP write tool or the OpenTofu removal path (open decision 8).
-   Confirm in OpenTofu afterwards.
+2. `[ ]` Remove the VM (its passthrough was already removed in Phase 1). The
+   removal doubles as the test of either a Proxmox MCP write tool or the OpenTofu
+   removal path (open decision 8). `fafnir` is not in OpenTofu, so nothing changes in
+   `tofu plan`.
 3. `[ ]` Record the freed vCPU and RAM in the capacity table.
 
 **Exit:** `fafnir` is gone, its resources are free, and `tofu plan` is clean.
@@ -542,6 +553,9 @@ budget.
 | 7 | Jellyfin guest type, media storage, transcoding, and which segments household devices use | Decide at G1 | G1 |
 | 8 | How `fafnir` is removed | Doubles as the test of a Proxmox MCP write tool or the OpenTofu path; decide at Phase 7 | Phase 7 |
 | 9 | Token delivery to Linux guests (MCP servers, apps) | Decide at Phase 2 | Phase 2 |
+| 10 | First Proxmox write-tool test target | A throwaway test container | Phase 9 |
+| 11 | Certificates for the admin UIs | Private CA; revisit at Phase 2 | Phase 2 |
+| 12 | Move `hermes` to the provider's new VM resource | When it is declared stable, before provider 1.0 | Later |
 
 ---
 
